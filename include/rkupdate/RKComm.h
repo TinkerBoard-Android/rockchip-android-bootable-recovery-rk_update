@@ -112,6 +112,8 @@ typedef struct
 //#define EMMC_DRIVER_DEV_LBA "/dev/block/mmcblk0"
 #define EMMC_DRIVER_DEV_LBA "/dev/mmcblk0"
 #define EMMC_POINT_NAME "emmc_point_name"
+#define UFS_SDA_NAME	"/dev/block/sda"
+#define UFS_SDB_NAME	"/dev/block/sdb"
 
 #define READ_SECTOR_IO       	_IOW('r', READ_SECTOR, unsigned int)
 #define WRITE_SECTOR_IO       	_IOW('r', WRITE_SECTOR, unsigned int)
@@ -182,6 +184,8 @@ public:
 	virtual int RKU_TestDeviceReady(DWORD *dwTotal=NULL,DWORD *dwCurrent=NULL,BYTE bySubCode=TU_NONE_SUBCODE)=0;
 	virtual int RKU_WriteLBA(DWORD dwPos,DWORD dwCount,BYTE* lpBuffer,BYTE bySubCode=RWMETHOD_IMAGE)=0;
 	virtual int RKU_WriteLBALoader(DWORD dwPos,DWORD dwCount,BYTE* lpBuffer,BYTE bySubCode=RWMETHOD_IMAGE);
+	virtual int RKU_WriteUfsLoader(DWORD dwPos,DWORD dwCount,BYTE* lpBuffer,BYTE bySubCode=RWMETHOD_IMAGE);
+	virtual int RKU_IsUfs();
     virtual int RKU_WriteSector(DWORD dwPos,DWORD dwCount,BYTE* lpBuffer)=0;
 	virtual int RKU_GetLockFlag(BYTE* lpBuffer)=0;
 	virtual int RKU_GetPublicKey(BYTE* lpBuffer)=0;
@@ -191,6 +195,7 @@ public:
 	CRKComm(CRKLog *pLog);
     long long m_FlashSize;
 	bool m_bEmmc;
+	bool m_ufs;
 	virtual ~CRKComm();
 protected:
 	CRKLog *m_log;
@@ -215,6 +220,8 @@ public:
 	virtual int RKU_TestDeviceReady(DWORD *dwTotal=NULL,DWORD *dwCurrent=NULL,BYTE bySubCode=TU_NONE_SUBCODE);
 	virtual int RKU_WriteLBA(DWORD dwPos,DWORD dwCount,BYTE* lpBuffer,BYTE bySubCode=RWMETHOD_IMAGE);
 	virtual int RKU_WriteLBALoader(DWORD dwPos,DWORD dwCount,BYTE* lpBuffer,BYTE bySubCode=RWMETHOD_IMAGE);
+	virtual int RKU_WriteUfsLoader(DWORD dwPos,DWORD dwCount,BYTE* lpBuffer,BYTE bySubCode=RWMETHOD_IMAGE);
+	virtual int RKU_IsUfs();
 	virtual int RKU_WriteSector(DWORD dwPos,DWORD dwCount,BYTE* lpBuffer);
 	virtual int RKU_GetLockFlag(BYTE* lpBuffer);
 	virtual int RKU_GetPublicKey(BYTE* lpBuffer);

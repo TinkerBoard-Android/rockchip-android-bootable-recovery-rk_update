@@ -837,7 +837,11 @@ int CRKAndroidDevice::WriteIDBlock(PBYTE lpIDBlock,DWORD dwSectorNum,bool bErase
 	uiBegin = 0;
 	for(i=0;i<=4;i++)
 	{
-		iRet = m_pComm->RKU_WriteLBALoader(64+i*1024,dwSectorNum,lpIDBlock);
+		if(m_pComm->RKU_IsUfs()){
+			iRet = m_pComm->RKU_WriteUfsLoader(64+i*1024,dwSectorNum,lpIDBlock);
+		}else {
+			iRet = m_pComm->RKU_WriteLBALoader(64+i*1024,dwSectorNum,lpIDBlock);
+		}
 		if (iRet!=ERR_SUCCESS)
 		{
 			if (m_pLog)

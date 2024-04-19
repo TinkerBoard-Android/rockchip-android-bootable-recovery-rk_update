@@ -15,6 +15,7 @@ CRKComm::CRKComm(CRKLog *pLog)
 {
 	m_log = pLog;
 	m_bEmmc = false;
+	m_ufs = false;
 	m_hDev = m_hLbaDev = -1;
 }
 CRKComm::~CRKComm()
@@ -47,6 +48,52 @@ CRKUsbComm::CRKUsbComm(CRKLog *pLog):CRKComm(pLog)
         close(m_hLbaDev);
     }
 
+	if(!m_bEmmc)
+	{
+		char param[4096];
+		int fd, ret;
+		char *s=NULL;
+		int is_ufs = 0;
+
+		memset(param,0,4096);
+		fd= open("/proc/cmdline", O_RDONLY);
+		ret = read(fd, (char*)param, 4096);
+
+		s = strstr(param,"storagemedia=scsi");
+		if(s != NULL){
+			is_ufs = 1;
+		}else{
+			is_ufs = 0;
+		}
+		close(fd);
+		printf("CRKUsbComm is_ufs=%d \n", is_ufs);
+		if(is_ufs)
+		{
+			if (pLog){
+				pLog->Record(_T("INFO:is ufs devices..."));
+			}
+			printf("RKU_IsUfs is ufs UFS_SDA_NAME=%s \n", (char*)UFS_SDA_NAME);
+			m_hLbaDev = open((char*)UFS_SDA_NAME, O_RDWR|O_SYNC,0);
+			if(m_hLbaDev < 0){
+				if (pLog){
+					pLog->Record(_T("ERROR:CRKUsbComm-->open %s failed,err=%s"),(char*)UFS_SDA_NAME, strerror(errno));
+				}
+			}
+			else{
+				if (pLog){
+					pLog->Record(_T("INFO:is ufs devices UFS_SDA_NAME..."));
+				}
+				m_ufs = true;
+				long long  filelen= lseek(m_hLbaDev,0L,SEEK_END);
+				lseek(m_hLbaDev,0L,SEEK_SET);
+				printf("ufs flashSize is %lld\n",filelen);
+				m_FlashSize = filelen;
+				close(m_hLbaDev);
+			}
+		}
+	}
+
+	printf("CRKUsbComm INFO m_bEmmc=%d m_ufs=%d \n", (int)m_bEmmc, (int)m_ufs);
 	if (m_bEmmc)
 	{
 		if (pLog)
@@ -91,6 +138,20 @@ CRKUsbComm::CRKUsbComm(CRKLog *pLog):CRKComm(pLog)
 				pLog->Record(_T("INFO:CRKUsbComm emmc_point-->%s=%d"),emmc_point,m_hLbaDev);
 		}
 
+	}
+	else if(m_ufs){
+		m_hDev = -1;
+		printf("CRKUsbComm is ufs UFS_SDA_NAME=%s \n", (char*)UFS_SDA_NAME);
+		m_hLbaDev = open((char*)UFS_SDA_NAME, O_RDWR|O_SYNC,0);
+		if(m_hLbaDev < 0){
+			if (pLog){
+				pLog->Record(_T("ERROR:CRKUsbComm-->open %s failed,err=%s"),(char*)UFS_SDA_NAME, strerror(errno));
+			}
+		}else{
+			if (pLog){
+				pLog->Record(_T("INFO:CRKUsbComm UFS_SDA_NAME-->%s=%d"),(char*)UFS_SDA_NAME,m_hLbaDev);
+			}
+		}
 	}
 	else
 	{
@@ -414,6 +475,113 @@ int CRKUsbComm::RKU_TestDeviceReady(DWORD *dwTotal,DWORD *dwCurrent,BYTE bySubCo
 	(void)dwTotal; (void)dwCurrent; (void)bySubCode;
 	return ERR_DEVICE_READY;
 }
+
+int CRKUsbComm::RKU_IsUfs()
+
+{
+	if (m_bEmmc){
+		printf("RKU_IsUfs is_ufs=0, is_emmc\n");
+		return 0;
+	}
+
+	if (m_ufs){
+		printf("RKU_IsUfs is_ufs=1, m_ufs is true\n");
+		return 1;
+	}
+
+	printf("RKU_IsUfs is_ufs=0 \n");
+    return 0;
+}
+
+
+#define RK_LOADER_FILL_SIZE		(4096)
+static unsigned char fill_4k[RK_LOADER_FILL_SIZE]={0};
+
+int CRKUsbComm::RKU_WriteUfsLoader(DWORD dwPos,DWORD dwCount,BYTE* lpBuffer,BYTE bySubCode)
+{
+	long long ret;
+    long long dwPosBuf;
+	int m_ufs_loader_hLbaDev;
+	(void)bySubCode;
+
+	m_ufs_loader_hLbaDev = open((char*)UFS_SDB_NAME, O_RDWR|O_SYNC,0);
+	if(m_ufs_loader_hLbaDev < 0){
+		printf("RKU_WriteUfsLoader Open %s failed\n", (char*)UFS_SDB_NAME);
+		if (m_log){
+			m_log->Record(_T("ERROR:RKU_WriteUfsLoader-->open %s failed,err=%d"), (char*)UFS_SDB_NAME,errno);
+		}
+		return ERR_DEVICE_OPEN_FAILED;
+	}
+	else {
+		printf("RKU_WriteUfsLoader Open %s Sucessful!\n", (char*)UFS_SDB_NAME);
+		if (m_log){
+			m_log->Record(_T("INFO:RKU_WriteUfsLoader-->open %s Successful"), (char*)UFS_SDB_NAME);
+		}
+	}
+
+    dwPosBuf = dwPos;
+	ret = lseek64(m_ufs_loader_hLbaDev,(off64_t)dwPosBuf*512,SEEK_SET);
+	if (ret<0)
+	{
+		if (m_log){
+			m_log->Record(_T("ERROR:RKU_WriteUfsLoader seek failed,err=%d,ret:%lld"),errno, ret);
+            m_log->Record(_T("ERROR:the dwPosBuf = dwPosBuf*512,dwPosBuf:%lld!"), dwPosBuf*512);
+        }
+		return ERR_FAILED;
+
+	}
+	/*1.write zero to first 4k*/
+	memset(fill_4k,0x0,RK_LOADER_FILL_SIZE);
+	ret = write(m_ufs_loader_hLbaDev,fill_4k,RK_LOADER_FILL_SIZE);
+	if (ret != RK_LOADER_FILL_SIZE)
+	{
+		sleep(1);
+		if (m_log)
+			m_log->Record(_T("ERROR:RKU_WriteUfsLoader write fill 4k failed,err=%d"),errno);
+		return ERR_FAILED;
+	}
+
+	/*2.write remainding data*/
+	ret = write(m_ufs_loader_hLbaDev,lpBuffer+RK_LOADER_FILL_SIZE,(dwCount*512 - RK_LOADER_FILL_SIZE));
+	if (ret != (dwCount*512 - RK_LOADER_FILL_SIZE))
+	{
+		sleep(1);
+		if (m_log)
+			m_log->Record(_T("ERROR:RKU_WriteUfsLoader write remainding data failed,err=%d"),errno);
+		return ERR_FAILED;
+	}
+
+	/*3.write first 4k*/
+	ret = lseek64(m_ufs_loader_hLbaDev,(off64_t)dwPosBuf*512,SEEK_SET);
+	if (ret<0)
+	{
+		if (m_log){
+			m_log->Record(_T("ERROR:RKU_WriteUfsLoader Reseek to first failed,err=%d,ret:%lld"),errno, ret);
+            m_log->Record(_T("ERROR:the dwPosBuf = dwPosBuf*512,dwPosBuf:%lld!"), dwPosBuf*512);
+        }
+		return ERR_FAILED;
+
+	}
+	ret = write(m_ufs_loader_hLbaDev,lpBuffer,RK_LOADER_FILL_SIZE);
+	if (ret != RK_LOADER_FILL_SIZE)
+	{
+		sleep(1);
+		if (m_log)
+			m_log->Record(_T("ERROR:RKU_WriteUfsLoader write failed,err=%d"),errno);
+		return ERR_FAILED;
+	}
+
+	fsync(m_ufs_loader_hLbaDev);
+
+	if(m_ufs_loader_hLbaDev > 0)
+	{
+		close(m_ufs_loader_hLbaDev);
+	}
+
+	return ERR_SUCCESS;
+}
+
+
 int CRKUsbComm::RKU_WriteLBALoader(DWORD dwPos,DWORD dwCount,BYTE* lpBuffer,BYTE bySubCode)
 {
 	long long ret;
