@@ -676,7 +676,7 @@ int CRKAndroidDevice::MakeIDBlockData(PBYTE lpIDBlock)
 
 int CRKAndroidDevice::MakeNewIDBlockData(PBYTE lpIDBlock)
 {
-	int i;
+	int i,j,ret=0;
 
 	if (m_pLog)
 	{
@@ -691,113 +691,90 @@ int CRKAndroidDevice::MakeNewIDBlockData(PBYTE lpIDBlock)
 		}
 		return -1;
 	}
+
+	bool bRet;
 	char index;
-	tchar loaderCodeName[]=_T("FlashBoot");
-	index = m_pImage->m_bootObject->GetIndexByName(ENTRYLOADER,loaderCodeName);
-	if (index==-1)
-	{
-		if (m_pLog)
-		{
-			m_pLog->Record(_T("ERROR:MakeNewIDBlockData-->Get LoaderCode Entry failed"));
-		}
-		return -2;
-	}
-	PBYTE loaderCodeBuffer;
-	loaderCodeBuffer = new BYTE[m_dwLoaderSize];
-	memset(loaderCodeBuffer,0,m_dwLoaderSize);
-	if ( !m_pImage->m_bootObject->GetEntryData(ENTRYLOADER,index,loaderCodeBuffer) )
-	{
-		if (m_pLog)
-		{
-			m_pLog->Record(_T("ERROR:MakeNewIDBlockData-->Get LoaderCode Data failed"));
-		}
-		delete []loaderCodeBuffer;
-		return -3;
-	}
-
-	tchar loaderDataName[]=_T("FlashData");
-	index = m_pImage->m_bootObject->GetIndexByName(ENTRYLOADER,loaderDataName);
-	if (index==-1)
-	{
-		if (m_pLog)
-		{
-			m_pLog->Record(_T("ERROR:MakeNewIDBlockData-->Get LoaderData Entry failed"));
-		}
-		delete []loaderCodeBuffer;
-		return -4;
-	}
-	PBYTE loaderDataBuffer;
-	loaderDataBuffer = new BYTE[m_dwLoaderDataSize];
-	memset(loaderDataBuffer,0,m_dwLoaderDataSize);
-	if ( !m_pImage->m_bootObject->GetEntryData(ENTRYLOADER,index,loaderDataBuffer) )
-	{
-		if (m_pLog)
-		{
-			m_pLog->Record(_T("ERROR:MakeNewIDBlockData-->Get LoaderData Data failed"));
-		}
-		delete []loaderDataBuffer;
-		delete []loaderCodeBuffer;
-		return -5;
-	}
-
-	tchar loaderHeadName[]=_T("FlashHead");
+	unsigned char *buffer = NULL;
+	tchar loaderHeadName[]="FlashHead";
+	unsigned int dwEntrySize,dwDelay,dwOffset;
 	index = m_pImage->m_bootObject->GetIndexByName(ENTRYLOADER,loaderHeadName);
 	if (index==-1)
 	{
 		if (m_pLog)
 		{
-			m_pLog->Record(_T("ERROR:MakeNewIDBlockData-->Get LoaderHead Entry failed"));
+			m_pLog->Record(_T("ERROR:MakeNewIDBlockData-->Get FlashHead Entry failed"));
 		}
-		delete []loaderDataBuffer;
-		delete []loaderCodeBuffer;
-		return -6;
+		ret = -2;
+		goto Exit_NewIDBlock;
 	}
-	PBYTE loaderHeadBuffer;
-	loaderHeadBuffer = new BYTE[m_dwLoaderHeadSize];
-	memset(loaderHeadBuffer,0,m_dwLoaderHeadSize);
-	if ( !m_pImage->m_bootObject->GetEntryData(ENTRYLOADER,index,loaderHeadBuffer) )
+	bRet = m_pImage->m_bootObject->GetEntryProperty(ENTRYLOADER,index,dwEntrySize,dwDelay);
+	dwEntrySize = PAGEALIGN(BYTE2SECTOR(dwEntrySize))*RK_PAGE_SIZE;
+	buffer = new unsigned char[dwEntrySize];
+	memset(buffer,0,dwEntrySize);
+	if ( !m_pImage->m_bootObject->GetEntryData(ENTRYLOADER,index,buffer) )
 	{
 		if (m_pLog)
 		{
-			m_pLog->Record(_T("ERROR:MakeNewIDBlockData-->Get LoaderHead Data failed"));
+			m_pLog->Record(_T("ERROR:MakeNewIDBlockData-->Get FlashHead Data failed"));
 		}
-		delete []loaderDataBuffer;
-		delete []loaderCodeBuffer;
-		delete []loaderHeadBuffer;
-		return -7;
+		ret = -3;
+		goto Exit_NewIDBlock;
 	}
-
 	if (m_pImage->m_bootObject->Rc4DisableFlag)
 	{//close rc4 encryption
-		for (i=0;i<m_dwLoaderHeadSize/SECTOR_SIZE;i++)
+		for (j=0;j<dwEntrySize/SECTOR_SIZE;j++)
 		{
-			P_RC4(loaderHeadBuffer+SECTOR_SIZE*i,SECTOR_SIZE);
-		}
-		for (i=0;i<m_dwLoaderDataSize/SECTOR_SIZE;i++)
-		{
-			P_RC4(loaderDataBuffer+SECTOR_SIZE*i,SECTOR_SIZE);
-		}
-		for (i=0;i<m_dwLoaderSize/SECTOR_SIZE;i++)
-		{
-			P_RC4(loaderCodeBuffer+SECTOR_SIZE*i,SECTOR_SIZE);
+			P_RC4(buffer+SECTOR_SIZE*j,SECTOR_SIZE);
 		}
 	}
-	memcpy(lpIDBlock, loaderHeadBuffer, m_dwLoaderHeadSize);
-	memcpy(lpIDBlock+SECTOR_SIZE*m_usFlashHeadSec, loaderDataBuffer, m_dwLoaderDataSize);
-	memcpy(lpIDBlock+SECTOR_SIZE*(m_usFlashHeadSec+m_usFlashDataSec), loaderCodeBuffer, m_dwLoaderSize);
+	memcpy(lpIDBlock, buffer, dwEntrySize);
+	dwOffset = dwEntrySize;
+	for (i=0;i<m_pImage->m_bootObject->EntryLoaderCount;i++)
+	{
+		if (i==index)
+		{
+			continue;
+		}
+		if (buffer)
+		{
+			delete []buffer;
+			buffer = NULL;
+		}
+		bRet = m_pImage->m_bootObject->GetEntryProperty(ENTRYLOADER,i,dwEntrySize,dwDelay);
+		dwEntrySize = PAGEALIGN(BYTE2SECTOR(dwEntrySize))*RK_PAGE_SIZE;
+		buffer = new unsigned char[dwEntrySize];
+		memset(buffer,0,dwEntrySize);
+		if ( !m_pImage->m_bootObject->GetEntryData(ENTRYLOADER,i,buffer) )
+		{
+			if (m_pLog)
+			{
+				m_pLog->Record(_T("ERROR:MakeNewIDBlockData-->Get Entry%d Data failed"),i+1);
+			}
+			ret = -4;
+			goto Exit_NewIDBlock;
+		}
+		if (m_pImage->m_bootObject->Rc4DisableFlag)
+		{//close rc4 encryption
+			for (j=0;j<dwEntrySize/SECTOR_SIZE;j++)
+			{
+				P_RC4(buffer+SECTOR_SIZE*j,SECTOR_SIZE);
+			}
+		}
+		memcpy(lpIDBlock+dwOffset, buffer, dwEntrySize);
+		dwOffset += dwEntrySize;
+	}
 
-
-	delete []loaderDataBuffer;
-	delete []loaderCodeBuffer;
-	delete []loaderHeadBuffer;
-
+Exit_NewIDBlock:
+	if (buffer)
+	{
+		delete []buffer;
+	}
 	if (m_pLog)
 	{
 		m_pLog->Record(_T("INFO:MakeNewIDBlockData out"));
 	}
-	return 0;
+	return ret;
 }
-
 
 bool CRKAndroidDevice::MakeSpareData(PBYTE lpIDBlock,DWORD dwSectorNum,PBYTE lpSpareBuffer)
 {
