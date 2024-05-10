@@ -197,7 +197,7 @@ bool CRKAndroidDevice::CalcIDBCount()
 			}
 			return false;
 		}
-		uiIdSectorNum = m_usFlashHeadSec + m_usFlashDataSec + m_usFlashBootSec;
+		uiIdSectorNum = m_usFlashHeadSec/*m_usFlashHeadSec + m_usFlashDataSec + m_usFlashBootSec*/;
 	} else {
 		uiIdSectorNum = 4 + m_usFlashDataSec + m_usFlashBootSec;
 	}
@@ -274,6 +274,46 @@ bool CRKAndroidDevice::GetLoaderDataSize()
 
 bool CRKAndroidDevice::GetLoaderHeadSize()
 {
+#if 1
+	int i = 0;
+
+	if (!m_pImage)
+	{
+		return false;
+	}
+	char index;
+	bool bRet;
+	tchar loaderName[]="FlashHead";
+	index = m_pImage->m_bootObject->GetIndexByName(ENTRYLOADER,loaderName);
+	if (index==-1)
+	{
+		if (m_pLog)
+		{
+			m_pLog->Record(_T("ERROR:GetLoaderHeadSize-->no found flashhead entry"));
+		}
+		return false;
+	}
+	unsigned int dwDelay,dwCount,dwEntrySize;
+	dwCount = m_pImage->m_bootObject->EntryLoaderCount;
+	m_usFlashHeadSec = 0;
+	for (i=0;i<dwCount;i++)
+	{
+		bRet = m_pImage->m_bootObject->GetEntryProperty(ENTRYLOADER,i,dwEntrySize,dwDelay);
+		if (!bRet)
+		{
+			if (m_pLog)
+			{
+				m_pLog->Record(_T("ERROR:GetLoaderHeadSize-->failed to get NO%d entry"),i+1);
+			}
+			return false;
+		}
+		m_usFlashHeadSec += (PAGEALIGN(BYTE2SECTOR(dwEntrySize))*4);
+	}
+
+	return true;
+
+#else
+
 	if (!m_pImage)
 	{
 		return false;
@@ -293,6 +333,7 @@ bool CRKAndroidDevice::GetLoaderHeadSize()
 		m_usFlashHeadSec = PAGEALIGN(BYTE2SECTOR(m_dwLoaderHeadSize))*4;
 	}
 	return bRet;
+#endif
 }
 
 CRKAndroidDevice::CRKAndroidDevice(STRUCT_RKDEVICE_DESC &device):CRKDevice(device)
