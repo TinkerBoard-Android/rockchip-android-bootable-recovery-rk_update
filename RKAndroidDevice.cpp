@@ -817,6 +817,7 @@ Exit_NewIDBlock:
 	return ret;
 }
 
+
 bool CRKAndroidDevice::MakeSpareData(PBYTE lpIDBlock,DWORD dwSectorNum,PBYTE lpSpareBuffer)
 {
 	int i = 0;
@@ -1239,7 +1240,11 @@ int CRKAndroidDevice::DownloadImage()
 			}
 			if (GptFlag)
 			{
-				bRet = RKA_Gpt_Download(*pDownloadItem,uiCurrentByte,uiTotalSize);
+				if(m_pComm->RKU_IsUfs()){
+					bRet = RKA_Gpt_Download_UFS(*pDownloadItem,uiCurrentByte,uiTotalSize);
+				}else{
+					bRet = RKA_Gpt_Download(*pDownloadItem,uiCurrentByte,uiTotalSize);
+				}
 				if ( !bRet )
 				{
 					if (m_pLog)
@@ -1329,7 +1334,11 @@ int CRKAndroidDevice::DownloadImage()
 			}
 			if (GptFlag)
 			{
-				bRet = RKA_Gpt_Check(*pDownloadItem,uiCurrentByte,uiTotalSize);
+				if(m_pComm->RKU_IsUfs()){
+					bRet = RKA_Gpt_Check_UFS(*pDownloadItem,uiCurrentByte,uiTotalSize);
+				}else{
+					bRet = RKA_Gpt_Check(*pDownloadItem,uiCurrentByte,uiTotalSize);
+				}
 				if ( !bRet )
 				{
 					if (m_pLog)
@@ -2660,6 +2669,250 @@ bool CRKAndroidDevice::RKA_Gpt_Check(STRUCT_RKIMAGE_ITEM &entry,long long &curre
 	return true;
 }
 
+bool CRKAndroidDevice::RKA_Gpt_Download_UFS(STRUCT_RKIMAGE_ITEM &entry,long long &currentByte,long long totalByte)
+{
+	//UINT uiLBATransferSize=(LBA_TRANSFER_SIZE)*m_uiLBATimes;
+	//UINT uiLBALoopLimit=(LBA_LOOP_SIZE)/uiLBATransferSize;
+	//UINT uiLBASector = uiLBATransferSize/SECTOR_SIZE;
+	int  iRet;
+	bool bRet;
+	PARAM_ITEM_VECTOR vecItems;
+	CONFIG_ITEM_VECTOR vecUuids;
+	//BYTE byRWMethod=RWMETHOD_IMAGE;
+	BYTE *backup_gpt;
+	int nGptSector,nLBsector,nGptEntryLB,nMasterGptSector;
+	(void)entry; (void)totalByte;
+
+	/*UFS 4k align, 8 sector = 4K, uiLogicalBlockSize=8*/
+	if (m_pComm->m_ufs) {
+		nLBsector = 8;
+		nGptEntryLB = CALC_UNIT(128, (nLBsector * 4));
+		nGptSector = (3 + nGptEntryLB * 2) * nLBsector;
+		nMasterGptSector = (2 + nGptEntryLB) * nLBsector;
+	}
+	else {
+		nLBsector = 1;
+		nGptEntryLB = 32;
+		nGptSector = 67;
+		nMasterGptSector = 34;
+	}
+
+	if (m_pLog)
+	{
+		m_pLog->Record(_T("INFO:RKA_Gpt_Download_UFS-->nLBsector=%d nGptEntryLB=%d nGptSector=%d nMasterGptSector=%d \n"),nLBsector, nGptEntryLB, nGptSector,nMasterGptSector);
+	}
+
+	if (m_gptBuffer) {
+		delete []m_gptBuffer;
+		m_gptBuffer = NULL;
+	}
+
+
+	if (!m_gptBuffer)
+	{
+		//m_gptBuffer = new BYTE[SECTOR_SIZE*67];
+		m_gptBuffer = new BYTE[nGptSector * SECTOR_SIZE];
+		if (!m_gptBuffer)
+		{
+			if (m_pLog)
+			{
+				m_pLog->Record(_T("ERROR:RKA_Gpt_Download_UFS-->new memory failed,err=%d)"),errno);
+			}
+			return false;
+		}
+	}
+	//memset(m_gptBuffer,0,SECTOR_SIZE*67);
+	memset(m_gptBuffer,0,nGptSector * SECTOR_SIZE);
+	//*(unsigned int *)(m_paramBuffer+(entry.size-4)) = 0;//clear crc to fix parse uuid bug
+	bRet = parse_parameter((char *)(m_paramBuffer+8),vecItems);
+	if (!bRet)
+	{
+		if (m_pLog)
+		{
+			m_pLog->Record(_T("ERROR:RKA_Gpt_Download_UFS-->parse_parameter failed)"));
+		}
+		return false;
+	}
+	bRet = get_uuid_from_parameter((char *)(m_paramBuffer+8),vecUuids);
+	//backup_gpt = m_gptBuffer+34*SECTOR_SIZE;
+	backup_gpt = m_gptBuffer+nMasterGptSector*SECTOR_SIZE;
+	//create_gpt_buffer(m_gptBuffer,vecItems,vecUuids,m_flashInfo.uiFlashSize*2048);
+	create_gpt_buffer_ufs(m_gptBuffer,vecItems,vecUuids,m_flashInfo.uiFlashSize*2048,nLBsector,NULL);
+	if (m_pLog)
+	{
+		m_pLog->Record(_T("INFO:RKA_Gpt_Download_UFS-->disk_sector=%u \n)"),m_flashInfo.uiFlashSize*2048);
+	}
+	//memcpy(backup_gpt, m_gptBuffer + 2* SECTOR_SIZE, 32 * SECTOR_SIZE);
+	//memcpy(backup_gpt + 32 * SECTOR_SIZE, m_gptBuffer + SECTOR_SIZE, SECTOR_SIZE);
+	//prepare_gpt_backup(m_paramBuffer, backup_gpt, m_flashInfo.uiFlashSize*2048);
+
+	memcpy(backup_gpt, m_gptBuffer + 2 * nLBsector * SECTOR_SIZE, nGptEntryLB * nLBsector * SECTOR_SIZE);
+	memcpy(backup_gpt + nGptEntryLB * nLBsector * SECTOR_SIZE, m_gptBuffer + nLBsector * SECTOR_SIZE, nLBsector * SECTOR_SIZE);
+	prepare_gpt_backup_ufs(m_gptBuffer, backup_gpt, nLBsector);
+
+	//iRet = m_pComm->RKU_WriteLBA(0,34,m_gptBuffer);
+	iRet = m_pComm->RKU_WriteLBA(0,nMasterGptSector,m_gptBuffer);
+	if (iRet!=ERR_SUCCESS)
+	{
+		if (m_pLog)
+		{
+			m_pLog->Record(_T("ERROR:RKA_Gpt_Download_UFS-->write gpt master failed,RetCode(%d)"),iRet);
+		}
+		return false;
+	}
+	if (m_pLog)
+	{
+		m_pLog->Record(_T("ERROR:RKA_Gpt_Download_UFS-->write gpt master successfully!"));
+	}
+	//iRet = m_pComm->RKU_WriteLBA(m_flashInfo.uiFlashSize*2048-33,33,backup_gpt);
+	iRet = m_pComm->RKU_WriteLBA(m_flashInfo.uiFlashSize*2048-(nGptSector - nMasterGptSector), (nGptSector - nMasterGptSector),backup_gpt);
+	if (iRet!=ERR_SUCCESS)
+	{
+		if (m_pLog)
+		{
+			m_pLog->Record(_T("ERROR:RKA_Gpt_Download_UFS-->write gpt backup failed,RetCode(%d)"),iRet);
+		}
+		return false;
+	}
+	//currentByte += (SECTOR_SIZE*67);
+	currentByte += (nGptSector * SECTOR_SIZE);
+	if (m_pLog)
+	{
+		m_pLog->Record(_T("ERROR:RKA_Gpt_Download_UFS-->write gpt backup also successfully!"));
+	}
+
+	return true;
+}
+
+bool CRKAndroidDevice::RKA_Gpt_Check_UFS(STRUCT_RKIMAGE_ITEM &entry,long long &currentByte,long long totalByte)
+{
+	//UINT uiLBATransferSize=(LBA_TRANSFER_SIZE)*m_uiLBATimes;
+	//UINT uiLBALoopLimit=(LBA_LOOP_SIZE)/uiLBATransferSize;
+	//UINT uiLBASector = uiLBATransferSize/SECTOR_SIZE;
+	int iRet;
+	//BYTE byRWMethod=RWMETHOD_IMAGE;
+	(void)entry; (void)totalByte;
+	PBYTE pRead=NULL;
+	int nGptSector,nLBsector,nGptEntryLB,nMasterGptSector;
+
+	if (m_pComm->m_ufs) {
+		nLBsector = 8;
+		nGptEntryLB = CALC_UNIT(128, (nLBsector * 4));
+		nGptSector = (3 + nGptEntryLB * 2) * nLBsector;
+		nMasterGptSector = (2 + nGptEntryLB) * nLBsector;
+	}
+	else {
+		nLBsector = 1;
+		nGptEntryLB = 32;
+		nGptSector = 67;
+		nMasterGptSector = 34;
+	}
+
+	if (m_pLog)
+	{
+		m_pLog->Record(_T("INFO:RKA_Gpt_Check_UFS-->nLBsector=%d nGptEntryLB=%d nGptSector=%d nMasterGptSector=%d \n"),nLBsector, nGptEntryLB, nGptSector,nMasterGptSector);
+	}
+
+	//pRead = new BYTE[34*SECTOR_SIZE];
+	pRead = new BYTE[nMasterGptSector * SECTOR_SIZE];
+	if (!pRead)
+	{
+		if (m_pLog)
+		{
+			m_pLog->Record(_T("ERROR:RKA_Gpt_Check_UFS-->New ReadBuffer failed,err=%d"),errno);
+		}
+		return false;
+	}
+	//iRet = m_pComm->RKU_ReadLBA(0,34,pRead);
+	iRet = m_pComm->RKU_ReadLBA(0,nMasterGptSector,pRead);
+	if (iRet!=ERR_SUCCESS)
+	{
+		if (m_pLog)
+		{
+			m_pLog->Record(_T("ERROR:RKA_Gpt_Check_UFS-->read gpt master failed,RetCode(%d)"),iRet);
+		}
+		delete []pRead;
+		return false;
+	}
+	//if (memcmp(m_gptBuffer,pRead,34*SECTOR_SIZE)!=0)
+	if (memcmp(m_gptBuffer,pRead,nMasterGptSector*SECTOR_SIZE)!=0)
+	{
+		if (m_pLog)
+		{
+			if (m_pLog)
+			{
+				m_pLog->Record(_T("ERROR:RKA_Gpt_Check_UFS-->compare gpt master failed"));
+			}
+			tchar szDateTime[100];
+			tstring strFile;
+			time_t	now;
+			struct tm timeNow;
+			time(&now);
+			localtime_r(&now,&timeNow);
+			_stprintf(szDateTime,_T("%02d-%02d-%02d"),timeNow.tm_hour+1,timeNow.tm_min+1,timeNow.tm_sec+1);
+			strFile = m_pLog->LogSavePath;
+			strFile += szDateTime;
+			strFile += _T("file.bin");
+			//m_pLog->SaveBuffer( strFile,m_gptBuffer,34*SECTOR_SIZE );
+			m_pLog->SaveBuffer( strFile,m_gptBuffer,nMasterGptSector*SECTOR_SIZE );
+			strFile = m_pLog->LogSavePath;
+			strFile += szDateTime;
+			strFile += _T("flash.bin");
+			//m_pLog->SaveBuffer( strFile,pRead,34*SECTOR_SIZE );
+			m_pLog->SaveBuffer( strFile,pRead,nMasterGptSector*SECTOR_SIZE );
+		}
+		delete []pRead;
+		return false;
+	}
+	//iRet = m_pComm->RKU_ReadLBA(m_flashInfo.uiFlashSize*2048-33,33,pRead);
+	iRet = m_pComm->RKU_ReadLBA(m_flashInfo.uiFlashSize*2048-(nGptSector - nMasterGptSector),(nGptSector - nMasterGptSector),pRead);
+	if (iRet!=ERR_SUCCESS)
+	{
+		if (m_pLog)
+		{
+			m_pLog->Record(_T("ERROR:RKA_Gpt_Check_UFS-->read gpt backup failed,RetCode(%d)"),iRet);
+		}
+		delete []pRead;
+		return false;
+	}
+	//if (memcmp(m_gptBuffer+34*SECTOR_SIZE,pRead,33*SECTOR_SIZE)!=0)
+	if (memcmp(m_gptBuffer+nMasterGptSector*SECTOR_SIZE,pRead,(nGptSector - nMasterGptSector)*SECTOR_SIZE)!=0)
+	{
+		if (m_pLog)
+		{
+			if (m_pLog)
+			{
+				m_pLog->Record(_T("ERROR:RKA_Gpt_Check_UFS-->compare gpt backup failed"));
+			}
+			tchar szDateTime[100];
+			tstring strFile;
+			time_t	now;
+			struct tm timeNow;
+			time(&now);
+			localtime_r(&now,&timeNow);
+			_stprintf(szDateTime,_T("%02d-%02d-%02d"),timeNow.tm_hour+1,timeNow.tm_min+1,timeNow.tm_sec+1);
+			strFile = m_pLog->LogSavePath;
+			strFile += szDateTime;
+			strFile += _T("file.bin");
+			//m_pLog->SaveBuffer( strFile,m_gptBuffer+34*SECTOR_SIZE,33*SECTOR_SIZE );
+			m_pLog->SaveBuffer( strFile,m_gptBuffer+nMasterGptSector*SECTOR_SIZE, (nGptSector - nMasterGptSector) * SECTOR_SIZE );
+			strFile = m_pLog->LogSavePath;
+			strFile += szDateTime;
+			strFile += _T("flash.bin");
+			//m_pLog->SaveBuffer( strFile,pRead,33*SECTOR_SIZE );
+			m_pLog->SaveBuffer( strFile,pRead,(nGptSector - nMasterGptSector) * SECTOR_SIZE );
+		}
+		delete []pRead;
+		return false;
+	}
+	//currentByte += (SECTOR_SIZE*67);
+	currentByte += (nGptSector * SECTOR_SIZE);
+
+	delete []pRead;
+	return true;
+}
+
+
 bool CRKAndroidDevice::MakeParamFileBuffer(STRUCT_RKIMAGE_ITEM &entry)
 {
 	bool bRet;
@@ -3109,7 +3362,7 @@ bool CRKAndroidDevice::ErasePartition_discard(STRUCT_RKIMAGE_ITEM &entry)
 	int iRet;
 
 	uifileBufferSize = entry.part_size * SECTOR_SIZE;
-	m_pCallback("INFO:ErasePartition %s,offset=0x%x,size=%llu, part_size=0x%x \n",
+	m_pCallback("INFO:ErasePartition_discard %s,offset=0x%x,size=%llu, part_size=0x%x \n",
 				entry.name, entry.flash_offset, uifileBufferSize, entry.part_size);
 
 	iRet = m_pComm->RKU_EraseBlock_discard(entry.flash_offset, entry.part_size);
@@ -3283,7 +3536,7 @@ bool CRKAndroidDevice::RKA_SparseFile_Download(STRUCT_RKIMAGE_ITEM &entry,long l
 		return false;
 	}
 #else
-	if(m_pComm->m_bEmmc == 1) {
+	if(m_pComm->m_bEmmc || m_pComm->m_ufs) {
 		if(!ErasePartition_discard(entry)) {
 			if (m_pLog) {
 				m_pLog->Record(_T(" ERROR:RKA_SparseFile_Download-->ErasePartition_discard failed"));
@@ -3853,6 +4106,32 @@ void prepare_gpt_backup(u8 *master, u8 *backup, u64 diskSectors)
 	calc_crc32 = crc32_le(0, (unsigned char *)gptBackupHead, le32_to_cpu(gptBackupHead->header_size));
 	gptBackupHead->header_crc32 = cpu_to_le32(calc_crc32);
 }
+
+void prepare_gpt_backup_ufs(u8 *master, u8 *backup, u32 logicalBlockSectors)
+{
+	gpt_header *gptMasterHead;
+	gpt_header *gptBackupHead;
+	u32 calc_crc32;
+	u64 val;
+	u32 nGptEntryLB;
+
+	nGptEntryLB = CALC_UNIT(128, (logicalBlockSectors * 4));
+
+	gptMasterHead = (gpt_header*)(master + logicalBlockSectors * SECTOR_SIZE);
+	gptBackupHead = (gpt_header*)(backup + nGptEntryLB * logicalBlockSectors * SECTOR_SIZE);
+
+	/* recalculate the values for the Backup GPT Header */
+	val = le64_to_cpu(gptMasterHead->my_lba);
+	gptBackupHead->my_lba = gptMasterHead->alternate_lba;
+	gptBackupHead->alternate_lba = cpu_to_le64(val);
+	gptBackupHead->partition_entry_lba = cpu_to_le64(le64_to_cpu(gptMasterHead->alternate_lba) - nGptEntryLB);
+	gptBackupHead->header_crc32 = 0;
+
+	calc_crc32 = crc32_le(0, (unsigned char *)gptBackupHead, le32_to_cpu(gptBackupHead->header_size));
+	gptBackupHead->header_crc32 = cpu_to_le32(calc_crc32);
+}
+
+
 void gen_rand_uuid(unsigned char *uuid_bin)
 {
 	efi_guid_t id;
@@ -3868,6 +4147,102 @@ void gen_rand_uuid(unsigned char *uuid_bin)
 
 	memcpy(uuid_bin, id.raw, sizeof(id));
 }
+
+void create_gpt_buffer_ufs(u8 *gpt, PARAM_ITEM_VECTOR &vecParts, CONFIG_ITEM_VECTOR &vecUuid, u64 diskSectors, u32 logicalBlockSectors, bool *align_flag)
+{
+	legacy_mbr *mbr = (legacy_mbr *)gpt;
+	gpt_header *gptHead = (gpt_header *)(gpt + logicalBlockSectors * SECTOR_SIZE);
+	gpt_entry *gptEntry = (gpt_entry *)(gpt + 2 * logicalBlockSectors * SECTOR_SIZE);
+	u32 i,j;
+	int pos,backup_gpt_secs;
+	u32 nGptEntryLB,nDiskLB,nMasterGptLB;
+	//string strPartName;
+	tstring strPartName;
+	string::size_type iPos;
+
+	nDiskLB = CALC_UNIT(diskSectors, logicalBlockSectors);
+	nGptEntryLB = CALC_UNIT(128, (logicalBlockSectors * 4));
+	nMasterGptLB = 2 + nGptEntryLB;
+
+	backup_gpt_secs = 1 + nGptEntryLB;
+	if (align_flag)
+	{
+		if (*align_flag)
+		{
+			backup_gpt_secs = CALC_UNIT(64, logicalBlockSectors);
+		}
+	}else {
+		bool b_exist_cache = false;
+		for (i = 0; i < vecParts.size(); i++) {
+			if (strcasecmp(vecParts[i].szItemName,"cache")==0)
+			{
+				b_exist_cache = true;
+				break;
+			}
+		}
+		if (b_exist_cache)
+		{//check if the system is android by finding cache partition
+			backup_gpt_secs = CALC_UNIT(64, logicalBlockSectors);
+		}
+	}
+
+	/*1.protective mbr*/
+	memset(gpt, 0, logicalBlockSectors * SECTOR_SIZE);
+	mbr->signature = MSDOS_MBR_SIGNATURE;
+	mbr->partition_record[0].sys_ind = EFI_PMBR_OSTYPE_EFI_GPT;
+	mbr->partition_record[0].start_sect = 1;
+	mbr->partition_record[0].nr_sects = (u32)-1;
+	/*2.gpt header*/
+	memset(gpt + logicalBlockSectors * SECTOR_SIZE, 0, logicalBlockSectors * SECTOR_SIZE);
+	gptHead->signature = cpu_to_le64(GPT_HEADER_SIGNATURE);
+	gptHead->revision = cpu_to_le32(GPT_HEADER_REVISION_V1);
+	gptHead->header_size = cpu_to_le32(sizeof(gpt_header));
+	gptHead->my_lba = cpu_to_le64(1);
+	gptHead->alternate_lba = cpu_to_le64(nDiskLB - 1);
+	gptHead->first_usable_lba = cpu_to_le64(nMasterGptLB);
+	gptHead->last_usable_lba = cpu_to_le64(nDiskLB - nMasterGptLB);
+	gptHead->partition_entry_lba = cpu_to_le64(2);
+	gptHead->num_partition_entries = cpu_to_le32(GPT_ENTRY_NUMBERS);
+	gptHead->sizeof_partition_entry = cpu_to_le32(GPT_ENTRY_SIZE);
+	gptHead->header_crc32 = 0;
+	gptHead->partition_entry_array_crc32 = 0;
+	gen_rand_uuid(gptHead->disk_guid.raw);
+
+	/*3.gpt partition entry*/
+	memset(gpt + 2 * logicalBlockSectors * SECTOR_SIZE, 0, nGptEntryLB * logicalBlockSectors * SECTOR_SIZE);
+	for (i = 0; i < vecParts.size(); i++) {
+		gen_rand_uuid(gptEntry->partition_type_guid.raw);
+		gen_rand_uuid(gptEntry->unique_partition_guid.raw);
+		gptEntry->starting_lba = cpu_to_le64(CALC_UNIT(vecParts[i].uiItemOffset, logicalBlockSectors));
+		gptEntry->ending_lba = cpu_to_le64(gptEntry->starting_lba + CALC_UNIT(vecParts[i].uiItemSize,logicalBlockSectors) - 1);
+		gptEntry->attributes.raw = 0;
+		strPartName = vecParts[i].szItemName;
+		iPos = strPartName.find(':');
+		if (iPos != string::npos) {
+			transform(strPartName.begin(),strPartName.end(),strPartName.begin(),(int(*)(int))tolower);
+			if (strPartName.find("bootable") != string::npos)
+				gptEntry->attributes.raw = PART_PROPERTY_BOOTABLE;
+			if (strPartName.find("efi") != string::npos) {
+				gptEntry->attributes.raw = PART_PROPERTY_BOOTABLE;
+				//string_to_uuid(EFI_PARTITION_GUID,(char *)gptEntry->partition_type_guid.raw);
+			}
+			if (strPartName.find("grow") != string::npos)
+				gptEntry->ending_lba = cpu_to_le64(nDiskLB - backup_gpt_secs - 1);
+			strPartName = strPartName.substr(0,iPos);
+			vecParts[i].szItemName[strPartName.size()] = 0;
+		}
+		for (j = 0; j < strlen(vecParts[i].szItemName); j++)
+			gptEntry->partition_name[j] = vecParts[i].szItemName[j];
+		if ((pos = find_uuid_item(vecUuid, vecParts[i].szItemName)) != -1)
+			memcpy(gptEntry->unique_partition_guid.raw, vecUuid[pos].szItemValue, 16);
+		gptEntry++;
+	}
+
+	gptHead->partition_entry_array_crc32 = cpu_to_le32(crc32_le(0, gpt + 2 * logicalBlockSectors * SECTOR_SIZE, GPT_ENTRY_SIZE * GPT_ENTRY_NUMBERS));
+	gptHead->header_crc32 = cpu_to_le32(crc32_le(0, gpt + logicalBlockSectors * SECTOR_SIZE, sizeof(gpt_header)));
+}
+
+
 void create_gpt_buffer(u8 *gpt, PARAM_ITEM_VECTOR &vecParts, CONFIG_ITEM_VECTOR &vecUuid, u64 diskSectors)
 {
 	legacy_mbr *mbr = (legacy_mbr *)gpt;

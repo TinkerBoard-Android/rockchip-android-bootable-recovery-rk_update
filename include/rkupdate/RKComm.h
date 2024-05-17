@@ -114,6 +114,9 @@ typedef struct
 #define EMMC_POINT_NAME "emmc_point_name"
 #define UFS_SDA_NAME	"/dev/block/sda"
 #define UFS_SDB_NAME	"/dev/block/sdb"
+#define UFS_SDC_NAME	"/dev/block/sdc"
+#define UFS_SDD_NAME	"/dev/block/sdd"
+
 
 #define READ_SECTOR_IO       	_IOW('r', READ_SECTOR, unsigned int)
 #define WRITE_SECTOR_IO       	_IOW('r', WRITE_SECTOR, unsigned int)

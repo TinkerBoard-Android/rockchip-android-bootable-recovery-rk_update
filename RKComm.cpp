@@ -59,11 +59,27 @@ CRKUsbComm::CRKUsbComm(CRKLog *pLog):CRKComm(pLog)
 		fd= open("/proc/cmdline", O_RDONLY);
 		ret = read(fd, (char*)param, 4096);
 
+		is_ufs = 0;
 		s = strstr(param,"storagemedia=scsi");
 		if(s != NULL){
 			is_ufs = 1;
 		}else{
-			is_ufs = 0;
+			if((strstr(param,"storagemedia=sd") != NULL) && (strstr(param,"sdfwupdate") != NULL)){
+				printf("CRKUsbComm storagemedia=sd sdfwupdate \n");
+				if((access((char*)UFS_SDA_NAME, F_OK) == 0) && (access((char*)UFS_SDB_NAME, F_OK) == 0) && (access((char*)UFS_SDC_NAME, F_OK) == 0) && (access((char*)UFS_SDD_NAME, F_OK) == 0))
+				{
+					printf("CRKUsbComm storagemedia=sd sdfwupdate and sdX exist!\n");
+					is_ufs = 1;
+				}
+			}
+			else if((strstr(param,"storagemedia=usb") != NULL) && (strstr(param,"usbfwupdate") != NULL)){
+				printf("CRKUsbComm storagemedia=usb usbfwupdate \n");
+				if((access((char*)UFS_SDA_NAME, F_OK) == 0) && (access((char*)UFS_SDB_NAME, F_OK) == 0) && (access((char*)UFS_SDC_NAME, F_OK) == 0) && (access((char*)UFS_SDD_NAME, F_OK) == 0))
+				{
+					printf("CRKUsbComm storagemedia=usb usbfwupdate and sdX exist!\n");
+					is_ufs = 1;
+				}
+			}
 		}
 		close(fd);
 		printf("CRKUsbComm is_ufs=%d \n", is_ufs);
@@ -198,8 +214,12 @@ CRKUsbComm::CRKUsbComm(CRKLog *pLog):CRKComm(pLog)
 }
 void CRKUsbComm::RKU_ReopenLBAHandle()
 {
-	if (m_bEmmc)
+	if (m_bEmmc){
 		return;
+	}
+	if (m_ufs){
+		return;
+	}
 	if (m_hLbaDev>0)
 	{
 		close(m_hLbaDev);
@@ -238,8 +258,12 @@ void CRKUsbComm::RKU_ReopenLBAHandle()
 }
 int CRKUsbComm::RKU_ShowNandLBADevice()
 {
-	if (m_bEmmc)
+	if (m_bEmmc){
 		return ERR_SUCCESS;
+	}
+	if (m_ufs){
+		return ERR_SUCCESS;
+	}
 	BYTE blockState[64];
 	memset(blockState,0,64);
 	int iRet;
@@ -280,7 +304,7 @@ int CRKUsbComm::RKU_EraseBlock_discard(unsigned int dwPos, unsigned int part_siz
 	range[0] = (off64_t)dwPos * 512;
 	range[1] = (off64_t)part_size * 512;
 
-	printf("dwPos = %" PRIu64 ", len=%" PRIu64 " \n", range[0], range[1]);
+	printf("RKU_EraseBlock_discard dwPos = %" PRIu64 ", len=%" PRIu64 " \n", range[0], range[1]);
 
 	if (m_hLbaDev < 0)
 		return ERR_DEVICE_OPEN_FAILED;
@@ -336,6 +360,8 @@ int CRKUsbComm::RKU_ReadLBA(DWORD dwPos,DWORD dwCount,BYTE* lpBuffer,BYTE bySubC
 	(void)bySubCode;
 	if (m_hLbaDev<0)
 	{
+		printf("RKU_ReadLBA shouldn't been here!\n");
+		m_log->Record(_T("RKU_ReadLBA shouldn't been here!"));
 		if (!m_bEmmc)
 		{
 			m_hLbaDev= open(NAND_DRIVER_DEV_LBA,O_RDWR|O_SYNC,0);
@@ -354,13 +380,17 @@ int CRKUsbComm::RKU_ReadLBA(DWORD dwPos,DWORD dwCount,BYTE* lpBuffer,BYTE bySubC
 		else
 			return ERR_DEVICE_OPEN_FAILED;
 	}
-	if (m_bEmmc && !CRKAndroidDevice::bGptFlag)
+	if (m_bEmmc && !CRKAndroidDevice::bGptFlag){
+		printf("add----8192!\n");
+		m_log->Record(_T("add----8192"));
 		dwPos += 8192;
+	}
 
     dwPosBuf = dwPos;
 	ret = lseek64(m_hLbaDev,(off64_t)dwPosBuf*512,SEEK_SET);
 	if (ret<0)
 	{
+		printf("RKU_ReadLBA lseek64 error dwPosBuf sector:%lld!", dwPosBuf);
 		if (m_log){
 			m_log->Record(_T("ERROR:RKU_ReadLBA seek failed,err=%d,ret=%lld."),errno,ret);
             m_log->Record(_T("the dwPosBuf = dwPosBuf*512,dwPosBuf:%lld!"), dwPosBuf*512);
@@ -370,6 +400,7 @@ int CRKUsbComm::RKU_ReadLBA(DWORD dwPos,DWORD dwCount,BYTE* lpBuffer,BYTE bySubC
 	ret = read(m_hLbaDev,lpBuffer,dwCount*512);
 	if (ret!=dwCount*512)
 	{
+		printf("RKU_ReadLBA read error dwPosBuf sector:%lld!", dwPosBuf);
 		if (m_log)
 			m_log->Record(_T("ERROR:RKU_ReadLBA read failed,err=%d"),errno);
 		return ERR_FAILED;
@@ -384,6 +415,9 @@ int CRKUsbComm::RKU_ReadLBA_Direct(DWORD dwPos,DWORD dwCount,BYTE* lpBuffer,BYTE
 	(void)bySubCode;
 	if (m_hLbaDev<0)
 	{
+		if (m_log){
+			m_log->Record(_T("ERROR:RKU_ReadLBA_Direct shouldn't been here! "));
+		}
 		if (!m_bEmmc)
 		{
 			m_hLbaDev= open(NAND_DRIVER_DEV_LBA,O_RDWR|O_SYNC,0);
@@ -660,6 +694,8 @@ int CRKUsbComm::RKU_WriteLBA(DWORD dwPos,DWORD dwCount,BYTE* lpBuffer,BYTE bySub
         if (m_hLbaDev<0)
         {
                 printf("---------m_hLbaDev<0\n");
+				printf("RKU_WriteLBA shouldn't been here!\n");
+				m_log->Record(_T("RKU_WriteLBA shouldn't been here!"));
                 if (!m_bEmmc)
                 {
                         printf("---------nand\n");
@@ -681,6 +717,7 @@ int CRKUsbComm::RKU_WriteLBA(DWORD dwPos,DWORD dwCount,BYTE* lpBuffer,BYTE bySub
         }
         if (m_bEmmc && !CRKAndroidDevice::bGptFlag)
         {
+				printf("add----8192!\n");
                 m_log->Record(_T("add----8192"));
                 dwPos += 8192;
         }
@@ -692,22 +729,21 @@ int CRKUsbComm::RKU_WriteLBA(DWORD dwPos,DWORD dwCount,BYTE* lpBuffer,BYTE bySub
                         m_log->Record(_T("aaaaadd----8192"));
                         dwPos += 8192;
                 }*/
-    dwPosBuf = dwPos;
-        ret = lseek64(m_hLbaDev,(off64_t)dwPosBuf*512,SEEK_SET);
+		dwPosBuf = dwPos;
+		ret = lseek64(m_hLbaDev,(off64_t)dwPosBuf*512,SEEK_SET);
         if (ret<0)
         {
-                if (m_log){
-                        m_log->Record(_T("ERROR:RKU_WriteLBA seek failed,err=%d,ret:%lld"),errno, ret);
-            m_log->Record(_T("ERROR:the dwPosBuf = dwPosBuf*512,dwPosBuf:%lld!"), dwPosBuf*512);
-        }
-                m_log->Record(_T("ERROR:RKU_WriteLBA seek failed,err=%d,ret:%lld"),errno, ret);
-        m_log->Record(_T("ERROR:the dwPosBuf = dwPosBuf*512,dwPosBuf:%lld!"), dwPosBuf*512);
-                return ERR_FAILED;
-
+			if (m_log){
+				m_log->Record(_T("ERROR:RKU_WriteLBA seek failed,err=%d,ret:%lld"),errno, ret);
+				m_log->Record(_T("ERROR:the dwPosBuf = dwPosBuf*512,dwPosBuf:%lld!"), dwPosBuf*512);
+			}
+			printf("RKU_WriteLBA lseek64 error dwPosBuf sector:%lld!", dwPosBuf);
+			return ERR_FAILED;
         }
         ret = write(m_hLbaDev,lpBuffer,dwCount*512);
         if (ret!=dwCount*512)
         {
+				printf("RKU_WriteLBA write error dwPosBuf sector:%lld!", dwPosBuf);
                 sleep(1);
                 if (m_log)
                         m_log->Record(_T("ERROR:RKU_WriteLBA write failed,err=%d"),errno);
@@ -785,8 +821,12 @@ int CRKUsbComm::RKU_GetPublicKey(BYTE* lpBuffer)
 bool CRKUsbComm::CtrlNandLbaWrite(bool bEnable)
 {
 	int ret;
-	if (m_bEmmc)
+	if (m_bEmmc){
 		return false;
+	}
+	if (m_ufs){
+		return false;
+	}
 	if (m_hLbaDev<0)
 		return false;
 	if (bEnable)
@@ -805,8 +845,12 @@ bool CRKUsbComm::CtrlNandLbaWrite(bool bEnable)
 bool CRKUsbComm::CtrlNandLbaRead(bool bEnable)
 {
 	int ret;
-	if (m_bEmmc)
+	if (m_bEmmc){
 		return false;
+	}
+	if (m_ufs){
+		return false;
+	}
 	if (m_hLbaDev<0)
 		return false;
 	if (bEnable)
@@ -828,6 +872,9 @@ long long CRKUsbComm::RKU_GetFlashSize()
 
 	if (m_hLbaDev<0)
 	{
+		if (m_log){
+			m_log->Record(_T("RKU_GetFlashSize shoudn't been here!"));
+        }
 		if (!m_bEmmc)
 		{
 			m_hLbaDev= open(NAND_DRIVER_DEV_LBA,O_RDWR|O_SYNC,0);
